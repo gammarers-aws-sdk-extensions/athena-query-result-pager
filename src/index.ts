@@ -2,12 +2,16 @@ export {
   AthenaQueryExecutionPager,
   AthenaQueryResultPager,
   type FetchPageOptions,
+  type FetchPageWithOptions,
+  type ForExecutionOptions,
   type PageDetailedResult,
   type PageResult,
   type PagerAbortOptions,
   type PagerOptions,
   type RowDetailedResult,
+  type RowParserCallOptions,
   type WaitUntilSucceededOptions,
+  type WaitUntilSucceededRequest,
 } from './pager';
 
 export {

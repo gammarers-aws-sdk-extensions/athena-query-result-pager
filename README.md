@@ -25,7 +25,7 @@ Paginate [AWS Athena](https://docs.aws.amazon.com/athena/latest/ug/v3-sdk.html) 
 ## How it works
 
 1. Construct **`AthenaQueryResultPager`** with an **`AthenaClient`** and optional **`PagerOptions`**.
-2. Call **`forExecution(queryExecutionId)`** to get an **`AthenaQueryExecutionPager`** with its own parser state.
+2. Call **`forExecution({ queryExecutionId })`** to get an **`AthenaQueryExecutionPager`** with its own parser state. `forExecution(queryExecutionId)` still works.
 3. The library does not start queries. Before paging, call **`waitUntilSucceeded`**, or wait yourself until the execution succeeds.
 4. Use **`fetchPage`** / **`fetchPageWith`** / **`fetchPageDetailed`** / **`fetchPageWithDetailed`** or the **`iteratePages*`** / **`iterateRows`** / **`iterateRowsDetailed`** generators on that handle; pass **`nextToken`** from the previous page when paging manually. Pass **`abortSignal`** on those calls when the walk should be cancellable.
 
@@ -67,19 +67,21 @@ const pager = new AthenaQueryResultPager(client, {
   },
 });
 
-const execution = pager.forExecution('query-execution-id');
+const execution = pager.forExecution({ queryExecutionId: 'query-execution-id' });
 ```
+
+`pager.forExecution('query-execution-id')` still works.
 
 ### Wait until the query succeeds
 
 ```ts
-const queryExecution = await pager.waitUntilSucceeded('query-execution-id');
+const queryExecution = await pager.waitUntilSucceeded({ queryExecutionId: 'query-execution-id' });
 console.log(queryExecution.Status?.State);
 
-const execution = pager.forExecution('query-execution-id');
+const execution = pager.forExecution({ queryExecutionId: 'query-execution-id' });
 ```
 
-`waitUntilSucceeded` does not start the query. Omit it when you already know the execution succeeded. Pass `abortSignal` to stop waiting. A blank `queryExecutionId` throws **`AthenaQueryResultPagerEmptyQueryExecutionIdError`**.
+`waitUntilSucceeded('query-execution-id')` still works. `waitUntilSucceeded` does not start the query. Omit it when you already know the execution succeeded. Pass `abortSignal` to stop waiting. A blank `queryExecutionId` throws **`AthenaQueryResultPagerEmptyQueryExecutionIdError`**.
 
 ### Fetch pages
 
@@ -123,11 +125,13 @@ const rowParser: RowParser<MyRow> = (row) => {
   return { id: row['id'] ?? '', name: row.name };
 };
 
-const page = await execution.fetchPageWith(rowParser);
+const page = await execution.fetchPageWith({ rowParser });
 
-const detailed = await execution.fetchPageWithDetailed(rowParser);
+const detailed = await execution.fetchPageWithDetailed({ rowParser });
 console.log(detailed.rows, detailed.rowCount, detailed.diagnostics.parsedRowCount);
 ```
+
+`fetchPageWith(rowParser)` and `fetchPageWithDetailed(rowParser, page.nextToken)` still work.
 
 `rowCount` is the number of rows after the row parser drops `null`. `diagnostics.parsedRowCount` is the parser count before that drop. `iterateRowsDetailed` repeats the page's diagnostics on every row from that page.
 
@@ -142,11 +146,11 @@ for await (const page of execution.iteratePagesDetailed()) {
   console.log(page.diagnostics.truncatedByMaxRows);
 }
 
-for await (const page of execution.iteratePagesWith(rowParser)) {
+for await (const page of execution.iteratePagesWith({ rowParser })) {
   console.log(page.rows);
 }
 
-for await (const page of execution.iteratePagesWithDetailed(rowParser)) {
+for await (const page of execution.iteratePagesWithDetailed({ rowParser })) {
   console.log(page.rows, page.diagnostics.truncatedByMaxRows);
 }
 
@@ -154,7 +158,7 @@ for await (const row of execution.iterateRows()) {
   console.log(row);
 }
 
-for await (const row of execution.iterateRows(rowParser)) {
+for await (const row of execution.iterateRows({ rowParser })) {
   console.log(row);
 }
 
@@ -162,10 +166,12 @@ for await (const item of execution.iterateRowsDetailed()) {
   console.log(item.row, item.pageIndex, item.diagnostics.headerRowDecision);
 }
 
-for await (const item of execution.iterateRowsDetailed(rowParser)) {
+for await (const item of execution.iterateRowsDetailed({ rowParser })) {
   console.log(item.row);
 }
 ```
+
+`iteratePagesWith(rowParser)`, `iterateRows(rowParser)`, and the other positional `rowParser` arguments still work.
 
 ### Cancel paging
 
@@ -188,7 +194,7 @@ try {
 }
 ```
 
-`fetchPage({ nextToken, abortSignal })` and `iterateRows(rowParser, { abortSignal })` take the same signal.
+`fetchPage({ nextToken, abortSignal })` and `iterateRows({ rowParser, abortSignal })` take the same signal. `iterateRows(rowParser, { abortSignal })` still works.
 
 ### Header-row decision and reset
 
@@ -230,23 +236,25 @@ AWS SDK errors and parser errors from **`athena-query-result-parser`** propagate
 | `queryResultType` | `QueryResultType` | `QueryResultType.DATA_ROWS` | Forwarded on every `GetQueryResults` call. Import from this package (re-exported from `@aws-sdk/client-athena`). |
 | `parseResultSetOptions` | `ParseResultSetOptions` | parser defaults | Forwarded to every parse on execution handles (`skipHeaderRow`, `columnCountMismatchBehavior`, `maxRows`, …). |
 
-**`forExecution(queryExecutionId)`** removes leading and trailing whitespace before the id is sent. It throws **`AthenaQueryResultPagerEmptyQueryExecutionIdError`** when the id is empty or whitespace-only.
+**`forExecution({ queryExecutionId })`** takes **`ForExecutionOptions`**. `forExecution(queryExecutionId)` still works. Leading and trailing whitespace is removed before the id is stored. An empty or whitespace-only id throws **`AthenaQueryResultPagerEmptyQueryExecutionIdError`**.
 
 ### Per-call options
 
-`fetchPage`, `fetchPageDetailed`, `fetchPageWith`, and `fetchPageWithDetailed` take **`FetchPageOptions`**. `iteratePages`, `iteratePagesDetailed`, `iteratePagesWith`, `iteratePagesWithDetailed`, `iterateRows`, and `iterateRowsDetailed` take **`PagerAbortOptions`**. Positional `nextToken` and `rowParser` arguments still work.
+`fetchPage` and `fetchPageDetailed` take **`FetchPageOptions`**. `fetchPageWith` and `fetchPageWithDetailed` take **`FetchPageWithOptions`**. `iteratePages` and `iteratePagesDetailed` take **`PagerAbortOptions`**. `iteratePagesWith`, `iteratePagesWithDetailed`, and the mapped forms of `iterateRows` and `iterateRowsDetailed` take **`RowParserCallOptions`**. Unmapped row walks take **`PagerAbortOptions`**. Positional `nextToken` and `rowParser` arguments still work.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `abortSignal` | `AbortSignal` | omitted | Cancels the in-flight `GetQueryResults` and stops later pages or rows. Throws **`AthenaQueryResultPagerAbortError`**. |
-| `nextToken` | `string` | omitted | **`FetchPageOptions`** only. Continuation token from the previous page. |
+| `nextToken` | `string` | omitted | **`FetchPageOptions`** and **`FetchPageWithOptions`**. Continuation token from the previous page. |
+| `rowParser` | `RowParser<T>` | required | **`FetchPageWithOptions`** and **`RowParserCallOptions`**. Maps each row. `null` drops that row. |
 
 ### Wait options
 
-**`waitUntilSucceeded(queryExecutionId, options?)`** takes **`WaitUntilSucceededOptions`**. The id is a positional argument. Leading and trailing whitespace is removed. An empty or whitespace-only id throws **`AthenaQueryResultPagerEmptyQueryExecutionIdError`**.
+**`waitUntilSucceeded({ queryExecutionId })`** takes **`WaitUntilSucceededRequest`**. `waitUntilSucceeded(queryExecutionId, options?)` still works and then takes **`WaitUntilSucceededOptions`**, which does not include the id. Leading and trailing whitespace is removed. An empty or whitespace-only id throws **`AthenaQueryResultPagerEmptyQueryExecutionIdError`**.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
+| `queryExecutionId` | `string` | required | **`WaitUntilSucceededRequest`** only. Trimmed before `GetQueryExecution`. |
 | `intervalMs` | `number` | `1000` | Delay between `GetQueryExecution` calls. A finite number greater than or equal to **`0`**. Invalid values throw **`AthenaQueryResultPagerInvalidWaitIntervalError`**. |
 | `abortSignal` | `AbortSignal` | omitted | Stops the wait, including the in-flight `GetQueryExecution`. Throws **`AthenaQueryResultPagerAbortError`**. |
 

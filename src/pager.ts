@@ -161,6 +161,58 @@ export interface WaitUntilSucceededOptions extends PagerAbortOptions {
   readonly intervalMs?: number;
 }
 
+/**
+ * Arguments for {@link AthenaQueryResultPager.forExecution}.
+ *
+ * `forExecution(queryExecutionId)` still works.
+ */
+export interface ForExecutionOptions {
+  /**
+   * Athena query execution identifier.
+   * Leading and trailing whitespace is removed before the id is stored.
+   */
+  readonly queryExecutionId: string;
+}
+
+/**
+ * Arguments for the options form of {@link AthenaQueryResultPager.waitUntilSucceeded}.
+ *
+ * `waitUntilSucceeded(queryExecutionId, options?)` still works.
+ * That positional form keeps the id out of {@link WaitUntilSucceededOptions}.
+ */
+export interface WaitUntilSucceededRequest extends WaitUntilSucceededOptions {
+  /**
+   * Athena query execution identifier.
+   * Leading and trailing whitespace is removed before the id is sent.
+   */
+  readonly queryExecutionId: string;
+}
+
+/**
+ * Arguments for the options form of `fetchPageWith` and `fetchPageWithDetailed`.
+ *
+ * `fetchPageWith(rowParser, nextTokenOrOptions?)` still works.
+ */
+export interface FetchPageWithOptions<T> extends FetchPageOptions {
+  /**
+   * Converts each dictionary row into `T`. `null` drops the row.
+   */
+  readonly rowParser: RowParser<T>;
+}
+
+/**
+ * Arguments for the options form of a page or row walk that maps rows.
+ *
+ * The positional `rowParser` argument still works.
+ * Walks that do not map rows keep using {@link PagerAbortOptions}.
+ */
+export interface RowParserCallOptions<T> extends PagerAbortOptions {
+  /**
+   * Converts each dictionary row into `T`. `null` drops the row.
+   */
+  readonly rowParser: RowParser<T>;
+}
+
 type NormalizedPagerOptions = Required<Pick<PagerOptions, 'maxResults' | 'queryResultType'>>;
 
 const resolveFetchPageArguments = (
@@ -177,18 +229,99 @@ const isRowParser = <T>(
   value: RowParser<T> | PagerAbortOptions | undefined,
 ): value is RowParser<T> => typeof value === 'function';
 
+const queryExecutionIdOf = (
+  queryExecutionIdOrOptions: string | ForExecutionOptions,
+): string => {
+  if (typeof queryExecutionIdOrOptions === 'string') {
+    return queryExecutionIdOrOptions;
+  }
+
+  return queryExecutionIdOrOptions.queryExecutionId;
+};
+
+const resolveWaitUntilSucceededArguments = (
+  queryExecutionIdOrOptions: string | WaitUntilSucceededRequest,
+  options?: WaitUntilSucceededOptions,
+): {
+  readonly queryExecutionId: string;
+  readonly intervalMs?: number;
+  readonly abortSignal?: AbortSignal;
+} => {
+  if (typeof queryExecutionIdOrOptions === 'string') {
+    return {
+      queryExecutionId: queryExecutionIdOrOptions,
+      intervalMs: options?.intervalMs,
+      abortSignal: options?.abortSignal,
+    };
+  }
+
+  return {
+    queryExecutionId: queryExecutionIdOrOptions.queryExecutionId,
+    intervalMs: queryExecutionIdOrOptions.intervalMs,
+    abortSignal: queryExecutionIdOrOptions.abortSignal,
+  };
+};
+
+const resolveFetchPageWithArguments = <T>(
+  rowParserOrOptions: RowParser<T> | FetchPageWithOptions<T>,
+  nextTokenOrOptions?: string | FetchPageOptions,
+): { readonly rowParser: RowParser<T>; readonly nextToken?: string; readonly abortSignal?: AbortSignal } => {
+  if (isRowParser(rowParserOrOptions)) {
+    const page = resolveFetchPageArguments(nextTokenOrOptions);
+    return {
+      rowParser: rowParserOrOptions,
+      nextToken: page.nextToken,
+      abortSignal: page.abortSignal,
+    };
+  }
+
+  return {
+    rowParser: rowParserOrOptions.rowParser,
+    nextToken: rowParserOrOptions.nextToken,
+    abortSignal: rowParserOrOptions.abortSignal,
+  };
+};
+
+const isRowParserCall = <T>(
+  value: PagerAbortOptions,
+): value is RowParserCallOptions<T> => 'rowParser' in value;
+
+const resolveRequiredRowParserCall = <T>(
+  rowParserOrOptions: RowParser<T> | RowParserCallOptions<T>,
+  options?: PagerAbortOptions,
+): { readonly rowParser: RowParser<T>; readonly abortSignal?: AbortSignal } => {
+  if (isRowParser(rowParserOrOptions)) {
+    return {
+      rowParser: rowParserOrOptions,
+      abortSignal: options?.abortSignal,
+    };
+  }
+
+  return {
+    rowParser: rowParserOrOptions.rowParser,
+    abortSignal: rowParserOrOptions.abortSignal,
+  };
+};
+
 const resolveIterateRowsArguments = <T>(
   rowParserOrOptions?: RowParser<T> | PagerAbortOptions,
   options?: PagerAbortOptions,
 ): { readonly rowParser?: RowParser<T>; readonly abortSignal?: AbortSignal } => {
-  if (!isRowParser(rowParserOrOptions)) {
-    return { abortSignal: rowParserOrOptions?.abortSignal };
+  if (isRowParser(rowParserOrOptions)) {
+    return {
+      rowParser: rowParserOrOptions,
+      abortSignal: options?.abortSignal,
+    };
   }
 
-  return {
-    rowParser: rowParserOrOptions,
-    abortSignal: options?.abortSignal,
-  };
+  if (rowParserOrOptions !== undefined && isRowParserCall<T>(rowParserOrOptions)) {
+    return {
+      rowParser: rowParserOrOptions.rowParser,
+      abortSignal: rowParserOrOptions.abortSignal,
+    };
+  }
+
+  return { abortSignal: rowParserOrOptions?.abortSignal };
 };
 
 /**
@@ -362,27 +495,33 @@ export class AthenaQueryResultPager {
   }
 
   /**
-   * Returns an execution-scoped handle with its own parser state for `queryExecutionId`.
+   * Returns an execution-scoped handle with its own parser state.
    *
+   * Pass {@link ForExecutionOptions}. `forExecution(queryExecutionId)` still works.
    * Separate handles may run concurrently. Concurrent fetch or iteration on the **same** handle
    * throws {@link AthenaQueryResultPagerConcurrentAccessError}.
    *
-   * @param queryExecutionId - Athena query execution identifier. Leading and trailing whitespace is removed before the id is sent.
+   * @param queryExecutionIdOrOptions - {@link ForExecutionOptions}, or the id string.
+   * Leading and trailing whitespace is removed before the id is stored.
    * @returns A handle bound to the trimmed `queryExecutionId`.
    * @throws {AthenaQueryResultPagerEmptyQueryExecutionIdError} When `queryExecutionId` is empty or whitespace only.
    */
-  readonly forExecution = (queryExecutionId: string): AthenaQueryExecutionPager => {
-    if (isBlankQueryExecutionId(queryExecutionId)) {
-      throw new AthenaQueryResultPagerEmptyQueryExecutionIdError();
-    }
+  readonly forExecution: {
+    (options: ForExecutionOptions): AthenaQueryExecutionPager;
+    (queryExecutionId: string): AthenaQueryExecutionPager;
+  } = (queryExecutionIdOrOptions: string | ForExecutionOptions): AthenaQueryExecutionPager => {
+      const queryExecutionId = queryExecutionIdOf(queryExecutionIdOrOptions);
+      if (isBlankQueryExecutionId(queryExecutionId)) {
+        throw new AthenaQueryResultPagerEmptyQueryExecutionIdError();
+      }
 
-    return AthenaQueryExecutionPager.create(
-      this.client,
-      this.options,
-      this.parseResultSetOptions,
-      queryExecutionId,
-    );
-  };
+      return AthenaQueryExecutionPager.create(
+        this.client,
+        this.options,
+        this.parseResultSetOptions,
+        queryExecutionId,
+      );
+    };
 
   /**
    * Reads one `GetQueryExecution` response (caller already validated the id).
@@ -431,10 +570,11 @@ export class AthenaQueryResultPager {
    * Calls `GetQueryExecution` until the execution state is `SUCCEEDED`.
    *
    * Does not start the query. `QUEUED` and `RUNNING` wait and try again.
+   * Pass {@link WaitUntilSucceededRequest}. `waitUntilSucceeded(queryExecutionId, options?)` still works.
    * Leading and trailing whitespace is removed from `queryExecutionId` before it is sent.
    *
-   * @param queryExecutionId - Athena query execution identifier.
-   * @param options - Optional abort signal and delay between calls.
+   * @param queryExecutionIdOrOptions - {@link WaitUntilSucceededRequest}, or the id string.
+   * @param options - Used only with the id string. Abort signal and delay between calls.
    * @returns The succeeded {@link QueryExecution}.
    * @throws {AthenaQueryResultPagerEmptyQueryExecutionIdError} When `queryExecutionId` is empty or whitespace only.
    * @throws {AthenaQueryResultPagerInvalidWaitIntervalError} When `intervalMs` is not a finite number greater than or equal to 0.
@@ -442,45 +582,49 @@ export class AthenaQueryResultPager {
    * @throws {AthenaQueryResultPagerQueryCancelledError} When the state is `CANCELLED`.
    * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` aborts before a call, during a call, or while waiting.
    */
-  readonly waitUntilSucceeded = async (
-    queryExecutionId: string,
-    options?: WaitUntilSucceededOptions,
-  ): Promise<QueryExecution> => {
-    if (isBlankQueryExecutionId(queryExecutionId)) {
-      throw new AthenaQueryResultPagerEmptyQueryExecutionIdError();
-    }
+  readonly waitUntilSucceeded: {
+    (options: WaitUntilSucceededRequest): Promise<QueryExecution>;
+    (queryExecutionId: string, options?: WaitUntilSucceededOptions): Promise<QueryExecution>;
+  } = async (
+      queryExecutionIdOrOptions: string | WaitUntilSucceededRequest,
+      options?: WaitUntilSucceededOptions,
+    ): Promise<QueryExecution> => {
+      const resolved = resolveWaitUntilSucceededArguments(queryExecutionIdOrOptions, options);
+      if (isBlankQueryExecutionId(resolved.queryExecutionId)) {
+        throw new AthenaQueryResultPagerEmptyQueryExecutionIdError();
+      }
 
-    const intervalMs = options?.intervalMs ?? DEFAULT_WAIT_INTERVAL_MS;
-    if (!Number.isFinite(intervalMs) || intervalMs < MIN_WAIT_INTERVAL_MS) {
-      throw new AthenaQueryResultPagerInvalidWaitIntervalError(intervalMs);
-    }
+      const intervalMs = resolved.intervalMs ?? DEFAULT_WAIT_INTERVAL_MS;
+      if (!Number.isFinite(intervalMs) || intervalMs < MIN_WAIT_INTERVAL_MS) {
+        throw new AthenaQueryResultPagerInvalidWaitIntervalError(intervalMs);
+      }
 
-    const normalizedQueryExecutionId = normalizeQueryExecutionId(queryExecutionId);
-    const abortSignal = options?.abortSignal;
-    let execution = await this.sendGetQueryExecution(normalizedQueryExecutionId, abortSignal);
+      const normalizedQueryExecutionId = normalizeQueryExecutionId(resolved.queryExecutionId);
+      const abortSignal = resolved.abortSignal;
+      let execution = await this.sendGetQueryExecution(normalizedQueryExecutionId, abortSignal);
 
-    while (isInProgressQueryExecutionState(execution.Status?.State)) {
-      await waitForInterval(intervalMs, abortSignal);
-      execution = await this.sendGetQueryExecution(normalizedQueryExecutionId, abortSignal);
-    }
+      while (isInProgressQueryExecutionState(execution.Status?.State)) {
+        await waitForInterval(intervalMs, abortSignal);
+        execution = await this.sendGetQueryExecution(normalizedQueryExecutionId, abortSignal);
+      }
 
-    const state = execution.Status?.State;
-    if (state === QueryExecutionState.SUCCEEDED) {
-      return execution;
-    }
-    if (state === QueryExecutionState.CANCELLED) {
-      throw new AthenaQueryResultPagerQueryCancelledError(
+      const state = execution.Status?.State;
+      if (state === QueryExecutionState.SUCCEEDED) {
+        return execution;
+      }
+      if (state === QueryExecutionState.CANCELLED) {
+        throw new AthenaQueryResultPagerQueryCancelledError(
+          normalizedQueryExecutionId,
+          execution.Status?.StateChangeReason,
+        );
+      }
+
+      throw new AthenaQueryResultPagerQueryFailedError(
         normalizedQueryExecutionId,
+        state,
         execution.Status?.StateChangeReason,
       );
-    }
-
-    throw new AthenaQueryResultPagerQueryFailedError(
-      normalizedQueryExecutionId,
-      state,
-      execution.Status?.StateChangeReason,
-    );
-  };
+    };
 }
 
 /**
@@ -813,24 +957,31 @@ export class AthenaQueryExecutionPager {
    * Retrieves one page and maps each {@link ParsedRow} through `rowParser`.
    *
    * Uses {@link AthenaQueryResultParser.parseResultSetWith} on the AWS response.
+   * Pass {@link FetchPageWithOptions}. `fetchPageWith(rowParser, page.nextToken)` still works.
    * The second argument is a continuation-token string, or {@link FetchPageOptions} when the call
-   * also needs {@link FetchPageOptions.abortSignal}. `fetchPageWith(rowParser, page.nextToken)` still works.
+   * also needs {@link FetchPageOptions.abortSignal}.
    *
    * @typeParam T - Output type produced by `rowParser`.
-   * @param rowParser - Converts each dictionary row into `T`.
-   * @param nextTokenOrOptions - Continuation token, or fetch options (`nextToken`, `abortSignal`).
+   * @param rowParserOrOptions - {@link FetchPageWithOptions}, or the row parser.
+   * @param nextTokenOrOptions - Used only with a positional row parser. Continuation token, or fetch options.
    * @returns Transformed rows plus pagination metadata from this response only.
    * @throws {AthenaQueryResultPagerConcurrentAccessError} When another operation is already in flight.
    * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` is already aborted or aborts during the request.
    */
-  readonly fetchPageWith = async <T>(
-    rowParser: RowParser<T>,
-    nextTokenOrOptions?: string | FetchPageOptions,
-  ): Promise<PageResult<T>> => {
-    const { nextToken, abortSignal } = resolveFetchPageArguments(nextTokenOrOptions);
+  readonly fetchPageWith: {
+    <T>(options: FetchPageWithOptions<T>): Promise<PageResult<T>>;
+    <T>(rowParser: RowParser<T>, nextTokenOrOptions?: string | FetchPageOptions): Promise<PageResult<T>>;
+  } = async <T>(
+      rowParserOrOptions: RowParser<T> | FetchPageWithOptions<T>,
+      nextTokenOrOptions?: string | FetchPageOptions,
+    ): Promise<PageResult<T>> => {
+      const { rowParser, nextToken, abortSignal } = resolveFetchPageWithArguments(
+        rowParserOrOptions,
+        nextTokenOrOptions,
+      );
 
-    return this.runExclusive(() => this.fetchPageWithUnlocked(rowParser, nextToken, abortSignal));
-  };
+      return this.runExclusive(() => this.fetchPageWithUnlocked(rowParser, nextToken, abortSignal));
+    };
 
   /**
    * Retrieves one page, maps each {@link ParsedRow} through `rowParser`, and includes parser diagnostics.
@@ -838,24 +989,31 @@ export class AthenaQueryExecutionPager {
    * Uses {@link AthenaQueryResultParser.parseResultSetDetailed}, then applies `rowParser`.
    * `rowCount` is the number of mapped rows. {@link PageDetailedResult.diagnostics} still counts rows
    * before `null` results are dropped.
+   * Pass {@link FetchPageWithOptions}. `fetchPageWithDetailed(rowParser, page.nextToken)` still works.
    * The second argument is a continuation-token string, or {@link FetchPageOptions} when the call
-   * also needs {@link FetchPageOptions.abortSignal}. `fetchPageWithDetailed(rowParser, page.nextToken)` still works.
+   * also needs {@link FetchPageOptions.abortSignal}.
    *
    * @typeParam T - Output type produced by `rowParser`.
-   * @param rowParser - Converts each dictionary row into `T`. `null` drops the row.
-   * @param nextTokenOrOptions - Continuation token, or fetch options (`nextToken`, `abortSignal`).
+   * @param rowParserOrOptions - {@link FetchPageWithOptions}, or the row parser.
+   * @param nextTokenOrOptions - Used only with a positional row parser. Continuation token, or fetch options.
    * @returns Transformed rows, pagination metadata, and parser diagnostics for this response only.
    * @throws {AthenaQueryResultPagerConcurrentAccessError} When another operation is already in flight.
    * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` is already aborted or aborts during the request.
    */
-  readonly fetchPageWithDetailed = async <T>(
-    rowParser: RowParser<T>,
-    nextTokenOrOptions?: string | FetchPageOptions,
-  ): Promise<PageDetailedResult<T>> => {
-    const { nextToken, abortSignal } = resolveFetchPageArguments(nextTokenOrOptions);
+  readonly fetchPageWithDetailed: {
+    <T>(options: FetchPageWithOptions<T>): Promise<PageDetailedResult<T>>;
+    <T>(rowParser: RowParser<T>, nextTokenOrOptions?: string | FetchPageOptions): Promise<PageDetailedResult<T>>;
+  } = async <T>(
+      rowParserOrOptions: RowParser<T> | FetchPageWithOptions<T>,
+      nextTokenOrOptions?: string | FetchPageOptions,
+    ): Promise<PageDetailedResult<T>> => {
+      const { rowParser, nextToken, abortSignal } = resolveFetchPageWithArguments(
+        rowParserOrOptions,
+        nextTokenOrOptions,
+      );
 
-    return this.runExclusive(() => this.fetchPageWithDetailedUnlocked(rowParser, nextToken, abortSignal));
-  };
+      return this.runExclusive(() => this.fetchPageWithDetailedUnlocked(rowParser, nextToken, abortSignal));
+    };
 
   /**
    * Lazily walks all pages for this execution, yielding one {@link PageResult} of {@link ParsedRow} per step.
@@ -918,8 +1076,21 @@ export class AthenaQueryExecutionPager {
   /**
    * Same as {@link AthenaQueryExecutionPager.iteratePages} but maps each row through `rowParser` on every page.
    *
+   * Pass {@link RowParserCallOptions}. `iteratePagesWith(rowParser, options?)` still works.
    * Holds exclusive access for the entire iteration (from first `next()` until completion or early return).
    * Checks {@link PagerAbortOptions.abortSignal} before each page so a cancel does not start another request.
+   *
+   * @typeParam T - Output type emitted in {@link PageResult.rows}.
+   * @param options - `rowParser` and an optional abort signal for the whole walk.
+   * @yields Successive {@link PageResult} values whose `rows` are typed as `T`.
+   * @throws {AthenaQueryResultPagerConcurrentAccessError} When another operation is already in flight.
+   * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` is already aborted or aborts during a request.
+   */
+  iteratePagesWith<T>(options: RowParserCallOptions<T>): AsyncGenerator<PageResult<T>>;
+
+  /**
+   * Positional form of {@link AthenaQueryExecutionPager.iteratePagesWith}.
+   * `iteratePagesWith({ rowParser })` is the preferred call.
    *
    * @typeParam T - Output type emitted in {@link PageResult.rows}.
    * @param rowParser - Converts each parsed row into `T`.
@@ -928,11 +1099,19 @@ export class AthenaQueryExecutionPager {
    * @throws {AthenaQueryResultPagerConcurrentAccessError} When another operation is already in flight.
    * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` is already aborted or aborts during a request.
    */
-  async *iteratePagesWith<T>(
+  iteratePagesWith<T>(
     rowParser: RowParser<T>,
     options?: PagerAbortOptions,
+  ): AsyncGenerator<PageResult<T>>;
+
+  /**
+   * Shared implementation for {@link AthenaQueryExecutionPager.iteratePagesWith} overloads.
+   */
+  async *iteratePagesWith<T>(
+    rowParserOrOptions: RowParser<T> | RowParserCallOptions<T>,
+    options?: PagerAbortOptions,
   ): AsyncGenerator<PageResult<T>> {
-    const abortSignal = options?.abortSignal;
+    const { rowParser, abortSignal } = resolveRequiredRowParserCall(rowParserOrOptions, options);
 
     this.enter();
     try {
@@ -952,9 +1131,22 @@ export class AthenaQueryExecutionPager {
   /**
    * Same as {@link AthenaQueryExecutionPager.iteratePagesWith} but each page includes parser diagnostics.
    *
+   * Pass {@link RowParserCallOptions}. `iteratePagesWithDetailed(rowParser, options?)` still works.
    * Holds exclusive access for the entire iteration (from first `next()` until completion or early return).
    * Checks {@link PagerAbortOptions.abortSignal} before each page so a cancel does not start another request.
    * `rowCount` is the mapped length. Diagnostics still describe the parse before `null` rows are dropped.
+   *
+   * @typeParam T - Output type emitted in {@link PageResult.rows}.
+   * @param options - `rowParser` and an optional abort signal for the whole walk.
+   * @yields Successive {@link PageDetailedResult} values whose `rows` are typed as `T`.
+   * @throws {AthenaQueryResultPagerConcurrentAccessError} When another operation is already in flight.
+   * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` is already aborted or aborts during a request.
+   */
+  iteratePagesWithDetailed<T>(options: RowParserCallOptions<T>): AsyncGenerator<PageDetailedResult<T>>;
+
+  /**
+   * Positional form of {@link AthenaQueryExecutionPager.iteratePagesWithDetailed}.
+   * `iteratePagesWithDetailed({ rowParser })` is the preferred call.
    *
    * @typeParam T - Output type emitted in {@link PageResult.rows}.
    * @param rowParser - Converts each parsed row into `T`. `null` drops the row.
@@ -963,11 +1155,19 @@ export class AthenaQueryExecutionPager {
    * @throws {AthenaQueryResultPagerConcurrentAccessError} When another operation is already in flight.
    * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` is already aborted or aborts during a request.
    */
-  async *iteratePagesWithDetailed<T>(
+  iteratePagesWithDetailed<T>(
     rowParser: RowParser<T>,
     options?: PagerAbortOptions,
+  ): AsyncGenerator<PageDetailedResult<T>>;
+
+  /**
+   * Shared implementation for {@link AthenaQueryExecutionPager.iteratePagesWithDetailed} overloads.
+   */
+  async *iteratePagesWithDetailed<T>(
+    rowParserOrOptions: RowParser<T> | RowParserCallOptions<T>,
+    options?: PagerAbortOptions,
   ): AsyncGenerator<PageDetailedResult<T>> {
-    const abortSignal = options?.abortSignal;
+    const { rowParser, abortSignal } = resolveRequiredRowParserCall(rowParserOrOptions, options);
 
     this.enter();
     try {
@@ -999,8 +1199,20 @@ export class AthenaQueryExecutionPager {
   /**
    * Flattens pages into individual `T` values (one row per `next()`).
    *
+   * Pass {@link RowParserCallOptions}. `iterateRows(rowParser, options?)` still works.
    * Only one page of rows is held in memory at a time.
    * Checks {@link PagerAbortOptions.abortSignal} before each row so a cancel stops mid-page.
+   *
+   * @typeParam T - Output type produced by `rowParser`.
+   * @param options - `rowParser` and an optional abort signal for the whole walk.
+   * @yields Each transformed row in execution order.
+   * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` is already aborted or aborts during a request.
+   */
+  iterateRows<T>(options: RowParserCallOptions<T>): AsyncGenerator<T>;
+
+  /**
+   * Positional form of mapped {@link AthenaQueryExecutionPager.iterateRows}.
+   * `iterateRows({ rowParser })` is the preferred call.
    *
    * @typeParam T - Output type produced by `rowParser`.
    * @param rowParser - Converts each parsed row into `T`.
@@ -1061,9 +1273,22 @@ export class AthenaQueryExecutionPager {
   /**
    * Flattens pages into {@link RowDetailedResult} values of `T` (one row per `next()`).
    *
+   * Pass {@link RowParserCallOptions}. `iterateRowsDetailed(rowParser, options?)` still works.
    * Only one page of rows is held in memory at a time.
    * Checks {@link PagerAbortOptions.abortSignal} before each row so a cancel stops mid-page.
    * `null` rows from `rowParser` are omitted. Diagnostics still describe the parse before those rows are dropped.
+   *
+   * @typeParam T - Output type produced by `rowParser`.
+   * @param options - `rowParser` and an optional abort signal for the whole walk.
+   * @yields Each transformed row with that page's diagnostics, in execution order.
+   * @throws {AthenaQueryResultPagerConcurrentAccessError} When another operation is already in flight.
+   * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` is already aborted or aborts during a request.
+   */
+  iterateRowsDetailed<T>(options: RowParserCallOptions<T>): AsyncGenerator<RowDetailedResult<T>>;
+
+  /**
+   * Positional form of mapped {@link AthenaQueryExecutionPager.iterateRowsDetailed}.
+   * `iterateRowsDetailed({ rowParser })` is the preferred call.
    *
    * @typeParam T - Output type produced by `rowParser`.
    * @param rowParser - Converts each parsed row into `T`. `null` drops the row.
@@ -1072,7 +1297,10 @@ export class AthenaQueryExecutionPager {
    * @throws {AthenaQueryResultPagerConcurrentAccessError} When another operation is already in flight.
    * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` is already aborted or aborts during a request.
    */
-  iterateRowsDetailed<T>(rowParser: RowParser<T>, options?: PagerAbortOptions): AsyncGenerator<RowDetailedResult<T>>;
+  iterateRowsDetailed<T>(
+    rowParser: RowParser<T>,
+    options?: PagerAbortOptions,
+  ): AsyncGenerator<RowDetailedResult<T>>;
 
   /**
    * Shared implementation for {@link AthenaQueryExecutionPager.iterateRowsDetailed} overloads.
