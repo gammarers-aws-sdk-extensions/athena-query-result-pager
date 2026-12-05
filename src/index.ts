@@ -2,10 +2,16 @@ export {
   AthenaQueryExecutionPager,
   AthenaQueryResultPager,
   type FetchPageOptions,
+  type FetchPageWithOptions,
+  type ForExecutionOptions,
   type PageDetailedResult,
   type PageResult,
   type PagerAbortOptions,
   type PagerOptions,
+  type RowDetailedResult,
+  type RowParserCallOptions,
+  type WaitUntilSucceededOptions,
+  type WaitUntilSucceededRequest,
 } from './pager';
 
 export {
@@ -14,6 +20,9 @@ export {
   AthenaQueryResultPagerEmptyQueryExecutionIdError,
   AthenaQueryResultPagerError,
   AthenaQueryResultPagerInvalidMaxResultsError,
+  AthenaQueryResultPagerInvalidWaitIntervalError,
+  AthenaQueryResultPagerQueryCancelledError,
+  AthenaQueryResultPagerQueryFailedError,
 } from './core/errors';
 
 /** Re-exports {@link QueryResultType} from `@aws-sdk/client-athena`. */
