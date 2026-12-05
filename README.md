@@ -10,14 +10,14 @@ Paginate [AWS Athena](https://docs.aws.amazon.com/athena/latest/ug/v3-sdk.html) 
 ## Features
 
 - Sends paginated Athena **`GetQueryResults`** requests (`NextToken` / **`MaxResults`**).
-- Isolates parser state per query via **`forExecution(queryExecutionId)`** → **`AthenaQueryExecutionPager`** (separate handles may run concurrently; overlapping use of the same handle throws **`AthenaQueryResultPagerConcurrentAccessError`**).
+- Isolates parser state per query via **`forExecution({ queryExecutionId })`** → **`AthenaQueryExecutionPager`** (separate handles may run concurrently; overlapping use of the same handle throws **`AthenaQueryResultPagerConcurrentAccessError`**). `forExecution(queryExecutionId)` still works.
 - Forwards **`QueryResultType`** and **`parseResultSetOptions`** on every request / parse (including **`QueryResultType.DATA_MANIFEST`** when Athena supports it).
 - Paired page and row APIs for raw **`ParsedRow`** or custom **`RowParser<T>`**, with or without parser diagnostics (`fetchPage` / `fetchPageWith`, `fetchPageDetailed` / `fetchPageWithDetailed`, `iteratePages` / `iteratePagesWith`, `iteratePagesDetailed` / `iteratePagesWithDetailed`, `iterateRows` / `iterateRowsDetailed`).
 - Async generators walk pages or rows without holding the full result set in memory.
 - Stops a long page walk when the caller aborts an **`AbortSignal`**: the in-flight **`GetQueryResults`** is cancelled and no further page is requested. Cancellation throws **`AthenaQueryResultPagerAbortError`**.
 - Reports **`pageIndex`** (zero-based) and **`cumulativeRowCount`** on each page for that execution handle, in the order of successful fetches since creation or **`reset()`**.
 - Copies optional **`updateCount`** from `GetQueryResults` `UpdateCount` onto each page for INSERT, CTAS, and similar statements. SELECT pages omit the property. A returned **`0`** is kept.
-- Optional **`waitUntilSucceeded(queryExecutionId, options?)`** calls **`GetQueryExecution`** until the state is **`SUCCEEDED`** and returns that **`QueryExecution`**. It does not start the query. **`FAILED`**, a missing state, or an unexpected state throws **`AthenaQueryResultPagerQueryFailedError`**. **`CANCELLED`** throws **`AthenaQueryResultPagerQueryCancelledError`**.
+- Optional **`waitUntilSucceeded({ queryExecutionId })`** calls **`GetQueryExecution`** until the state is **`SUCCEEDED`** and returns that **`QueryExecution`**. It does not start the query. `waitUntilSucceeded(queryExecutionId, options?)` still works. **`FAILED`**, a missing state, or an unexpected state throws **`AthenaQueryResultPagerQueryFailedError`**. **`CANCELLED`** throws **`AthenaQueryResultPagerQueryCancelledError`**.
 - Fail-fast typed errors for invalid **`maxResults`**, invalid **`intervalMs`**, and empty **`queryExecutionId`**.
 - Re-exports **`QueryResultType`**, parser types, parser errors, and parser utilities from the package entry point.
 - Compared with the SDK’s [`paginateGetQueryResults`](https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/Package/-aws-sdk-client-athena/Function/paginateGetQueryResults/): this package returns parsed rows (and optional typed mapping) instead of raw SDK page objects.
@@ -209,11 +209,11 @@ execution.reset();
 ### Concurrent handles
 
 ```ts
-const execA = pager.forExecution('exec-a');
-const execB = pager.forExecution('exec-b');
+const execA = pager.forExecution({ queryExecutionId: 'exec-a' });
+const execB = pager.forExecution({ queryExecutionId: 'exec-b' });
 await Promise.all([execA.fetchPage(), execB.fetchPage()]); // OK
 
-const exec = pager.forExecution('exec-1');
+const exec = pager.forExecution({ queryExecutionId: 'exec-1' });
 const pending = exec.fetchPage();
 await exec.fetchPage(); // throws AthenaQueryResultPagerConcurrentAccessError
 await pending;
