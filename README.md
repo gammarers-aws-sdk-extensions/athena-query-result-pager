@@ -12,7 +12,7 @@ Paginate [AWS Athena](https://docs.aws.amazon.com/athena/latest/ug/v3-sdk.html) 
 - Sends paginated Athena **`GetQueryResults`** requests (`NextToken` / **`MaxResults`**).
 - Isolates parser state per query via **`forExecution(queryExecutionId)`** → **`AthenaQueryExecutionPager`** (separate handles may run concurrently; overlapping use of the same handle throws **`AthenaQueryResultPagerConcurrentAccessError`**).
 - Forwards **`QueryResultType`** and **`parseResultSetOptions`** on every request / parse (including **`QueryResultType.DATA_MANIFEST`** when Athena supports it).
-- Paired page and row APIs for raw **`ParsedRow`** or custom **`RowParser<T>`** (`fetchPage` / `fetchPageWith`, `fetchPageDetailed`, `iteratePages*` / `iterateRows`).
+- Paired page and row APIs for raw **`ParsedRow`** or custom **`RowParser<T>`**, with or without parser diagnostics (`fetchPage` / `fetchPageWith`, `fetchPageDetailed` / `fetchPageWithDetailed`, `iteratePages` / `iteratePagesWith`, `iteratePagesDetailed` / `iteratePagesWithDetailed`, `iterateRows` / `iterateRowsDetailed`).
 - Async generators walk pages or rows without holding the full result set in memory.
 - Stops a long page walk when the caller aborts an **`AbortSignal`**: the in-flight **`GetQueryResults`** is cancelled and no further page is requested. Cancellation throws **`AthenaQueryResultPagerAbortError`**.
 - Reports **`pageIndex`** (zero-based) and **`cumulativeRowCount`** on each page for that execution handle, in the order of successful fetches since creation or **`reset()`**.
@@ -25,7 +25,7 @@ Paginate [AWS Athena](https://docs.aws.amazon.com/athena/latest/ug/v3-sdk.html) 
 
 1. Construct **`AthenaQueryResultPager`** with an **`AthenaClient`** and optional **`PagerOptions`**.
 2. Call **`forExecution(queryExecutionId)`** to get an **`AthenaQueryExecutionPager`** with its own parser state.
-3. Use **`fetchPage`** / **`fetchPageWith`** / **`fetchPageDetailed`** or the **`iteratePages*`** / **`iterateRows`** generators on that handle; pass **`nextToken`** from the previous page when paging manually. Pass **`abortSignal`** on those calls when the walk should be cancellable.
+3. Use **`fetchPage`** / **`fetchPageWith`** / **`fetchPageDetailed`** / **`fetchPageWithDetailed`** or the **`iteratePages*`** / **`iterateRows`** / **`iterateRowsDetailed`** generators on that handle; pass **`nextToken`** from the previous page when paging manually. Pass **`abortSignal`** on those calls when the walk should be cancellable.
 4. The library does not start queries or wait for completion — wait until the execution succeeds before paging.
 
 ## Installation
@@ -114,7 +114,12 @@ const rowParser: RowParser<MyRow> = (row) => {
 };
 
 const page = await execution.fetchPageWith(rowParser);
+
+const detailed = await execution.fetchPageWithDetailed(rowParser);
+console.log(detailed.rows, detailed.rowCount, detailed.diagnostics.parsedRowCount);
 ```
+
+`rowCount` is the number of rows after the row parser drops `null`. `diagnostics.parsedRowCount` is the parser count before that drop. `iterateRowsDetailed` repeats the page's diagnostics on every row from that page.
 
 ### Iterate pages or rows
 
@@ -131,12 +136,24 @@ for await (const page of execution.iteratePagesWith(rowParser)) {
   console.log(page.rows);
 }
 
+for await (const page of execution.iteratePagesWithDetailed(rowParser)) {
+  console.log(page.rows, page.diagnostics.truncatedByMaxRows);
+}
+
 for await (const row of execution.iterateRows()) {
   console.log(row);
 }
 
 for await (const row of execution.iterateRows(rowParser)) {
   console.log(row);
+}
+
+for await (const item of execution.iterateRowsDetailed()) {
+  console.log(item.row, item.pageIndex, item.diagnostics.headerRowDecision);
+}
+
+for await (const item of execution.iterateRowsDetailed(rowParser)) {
+  console.log(item.row);
 }
 ```
 
@@ -207,7 +224,7 @@ AWS SDK errors and parser errors from **`athena-query-result-parser`** propagate
 
 ### Per-call options
 
-`fetchPage`, `fetchPageDetailed`, and `fetchPageWith` take **`FetchPageOptions`**. `iteratePages`, `iteratePagesDetailed`, `iteratePagesWith`, and `iterateRows` take **`PagerAbortOptions`**. Positional `nextToken` and `rowParser` arguments still work.
+`fetchPage`, `fetchPageDetailed`, `fetchPageWith`, and `fetchPageWithDetailed` take **`FetchPageOptions`**. `iteratePages`, `iteratePagesDetailed`, `iteratePagesWith`, `iteratePagesWithDetailed`, `iterateRows`, and `iterateRowsDetailed` take **`PagerAbortOptions`**. Positional `nextToken` and `rowParser` arguments still work.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |

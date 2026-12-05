@@ -6,6 +6,7 @@ export {
   type PageResult,
   type PagerAbortOptions,
   type PagerOptions,
+  type RowDetailedResult,
 } from './pager';
 
 export {

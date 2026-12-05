@@ -59,10 +59,36 @@ export interface PageResult<T> {
 /**
  * One page of Athena query results with {@link ParseResultSetDiagnostics} from
  * {@link AthenaQueryResultParser.parseResultSetDetailed}.
+ *
+ * @typeParam T - Row representation. Defaults to {@link ParsedRow}. A {@link RowParser} page uses that parser's output type.
  */
-export interface PageDetailedResult extends PageResult<ParsedRow> {
+export interface PageDetailedResult<T = ParsedRow> extends PageResult<T> {
   /** Parser diagnostics for this page only (header-row decision, raw row count, truncation, …). */
   diagnostics: ParseResultSetDiagnostics;
+}
+
+/**
+ * One row from {@link AthenaQueryExecutionPager.iterateRowsDetailed}, plus the diagnostics of the page that produced it.
+ *
+ * Diagnostics describe the page, so every row from the same page shares one {@link RowDetailedResult.diagnostics} value.
+ * {@link RowDetailedResult.cumulativeRowCount} is that page's {@link PageResult.cumulativeRowCount}, not a count of rows yielded so far.
+ *
+ * @typeParam T - {@link ParsedRow}, or the output of a {@link RowParser}.
+ */
+export interface RowDetailedResult<T> {
+  /** This row. `null` rows from a {@link RowParser} are omitted before a result is built. */
+  row: T;
+  /** Parser diagnostics for the page that produced {@link RowDetailedResult.row}. */
+  diagnostics: ParseResultSetDiagnostics;
+  /** {@link PageResult.pageIndex} of the page that produced {@link RowDetailedResult.row}. */
+  pageIndex: number;
+  /** {@link PageResult.cumulativeRowCount} of the page that produced {@link RowDetailedResult.row}. */
+  cumulativeRowCount: number;
+  /**
+   * {@link PageResult.updateCount} of the page that produced {@link RowDetailedResult.row}.
+   * Omitted when that page omits it. A returned `0` is kept.
+   */
+  updateCount?: number;
 }
 
 /**
@@ -186,6 +212,47 @@ const resultPageFromResponse = <T>(
 };
 
 /**
+ * Maps parsed rows the same way {@link AthenaQueryResultParser.parseResultSetWith} does.
+ *
+ * Only `null` drops a row, matching that method's filter.
+ */
+const mapParsedRows = <T>(rows: readonly ParsedRow[], rowParser: RowParser<T>): T[] => {
+  const mapped: T[] = [];
+  for (const row of rows) {
+    const parsed = rowParser(row);
+    if (parsed === null) {
+      continue;
+    }
+
+    mapped.push(parsed);
+  }
+
+  return mapped;
+};
+
+/**
+ * Attaches one page's diagnostics and counters to a single row.
+ *
+ * `updateCount` stays off the result when the page omitted it.
+ */
+const rowDetailedFromPage = <T>(page: PageDetailedResult<T>, row: T): RowDetailedResult<T> => {
+  const detailed: RowDetailedResult<T> = {
+    row,
+    diagnostics: page.diagnostics,
+    pageIndex: page.pageIndex,
+    cumulativeRowCount: page.cumulativeRowCount,
+  };
+  if (typeof page.updateCount !== 'number') {
+    return detailed;
+  }
+
+  return {
+    ...detailed,
+    updateCount: page.updateCount,
+  };
+};
+
+/**
  * Factory for execution-scoped Athena result pagers.
  *
  * Holds shared `AthenaClient` and {@link PagerOptions} only. Call {@link AthenaQueryResultPager.forExecution}
@@ -272,8 +339,9 @@ export class AthenaQueryResultPager {
  *
  * Provides paired APIs for raw {@link ParsedRow} access versus custom {@link RowParser} mapping at the page level
  * (`fetchPage` / `fetchPageWith`, `iteratePages` / `iteratePagesWith`) and at the row level
- * (`iterateRows` with or without `rowParser`). Use {@link AthenaQueryExecutionPager.fetchPageDetailed} when
- * per-page {@link ParseResultSetDiagnostics} is needed.
+ * (`iterateRows` with or without `rowParser`). Detailed variants add {@link ParseResultSetDiagnostics}:
+ * `fetchPageDetailed` / `fetchPageWithDetailed`, `iteratePagesDetailed` / `iteratePagesWithDetailed`,
+ * and `iterateRowsDetailed` with or without `rowParser`.
  *
  * Pass {@link PagerAbortOptions.abortSignal} to cancel the in-flight `GetQueryResults` call and to stop
  * before the next page or row. Cancelled calls throw {@link AthenaQueryResultPagerAbortError}.
@@ -496,6 +564,36 @@ export class AthenaQueryExecutionPager {
   };
 
   /**
+   * Fetches one mapped page with diagnostics without taking exclusive access (caller must already hold it).
+   *
+   * Uses {@link AthenaQueryResultParser.parseResultSetDetailed}, then applies `rowParser`.
+   * `rowCount` is the mapped length. Diagnostics stay the parser's, before `null` rows are dropped.
+   *
+   * @typeParam T - Output type produced by `rowParser`.
+   * @param rowParser - Converts each dictionary row into `T`. `null` drops the row.
+   * @param nextToken - Continuation token from a prior page, if any.
+   * @param abortSignal - Cancels this request when aborted.
+   * @returns Transformed rows, pagination metadata, and parser diagnostics for this response only.
+   * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` aborts before the page is returned.
+   */
+  private readonly fetchPageWithDetailedUnlocked = async <T>(
+    rowParser: RowParser<T>,
+    nextToken?: string,
+    abortSignal?: AbortSignal,
+  ): Promise<PageDetailedResult<T>> => {
+    const response = await this.sendGetQueryResults(nextToken, abortSignal);
+    const parsed = this.parser.parseResultSetDetailed(response.ResultSet, this.parseResultSetOptions);
+    const rows = mapParsedRows(parsed.rows, rowParser);
+
+    ensureNotAborted(abortSignal);
+
+    return this.withPagePosition({
+      ...resultPageFromResponse(response, rows),
+      diagnostics: parsed.diagnostics,
+    });
+  };
+
+  /**
    * Records a successfully parsed page on this handle.
    *
    * Failed or aborted fetches do not call this, so their rows are not part of the running totals.
@@ -580,6 +678,31 @@ export class AthenaQueryExecutionPager {
     const { nextToken, abortSignal } = resolveFetchPageArguments(nextTokenOrOptions);
 
     return this.runExclusive(() => this.fetchPageWithUnlocked(rowParser, nextToken, abortSignal));
+  };
+
+  /**
+   * Retrieves one page, maps each {@link ParsedRow} through `rowParser`, and includes parser diagnostics.
+   *
+   * Uses {@link AthenaQueryResultParser.parseResultSetDetailed}, then applies `rowParser`.
+   * `rowCount` is the number of mapped rows. {@link PageDetailedResult.diagnostics} still counts rows
+   * before `null` results are dropped.
+   * The second argument is a continuation-token string, or {@link FetchPageOptions} when the call
+   * also needs {@link FetchPageOptions.abortSignal}. `fetchPageWithDetailed(rowParser, page.nextToken)` still works.
+   *
+   * @typeParam T - Output type produced by `rowParser`.
+   * @param rowParser - Converts each dictionary row into `T`. `null` drops the row.
+   * @param nextTokenOrOptions - Continuation token, or fetch options (`nextToken`, `abortSignal`).
+   * @returns Transformed rows, pagination metadata, and parser diagnostics for this response only.
+   * @throws {AthenaQueryResultPagerConcurrentAccessError} When another operation is already in flight.
+   * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` is already aborted or aborts during the request.
+   */
+  readonly fetchPageWithDetailed = async <T>(
+    rowParser: RowParser<T>,
+    nextTokenOrOptions?: string | FetchPageOptions,
+  ): Promise<PageDetailedResult<T>> => {
+    const { nextToken, abortSignal } = resolveFetchPageArguments(nextTokenOrOptions);
+
+    return this.runExclusive(() => this.fetchPageWithDetailedUnlocked(rowParser, nextToken, abortSignal));
   };
 
   /**
@@ -675,6 +798,41 @@ export class AthenaQueryExecutionPager {
   }
 
   /**
+   * Same as {@link AthenaQueryExecutionPager.iteratePagesWith} but each page includes parser diagnostics.
+   *
+   * Holds exclusive access for the entire iteration (from first `next()` until completion or early return).
+   * Checks {@link PagerAbortOptions.abortSignal} before each page so a cancel does not start another request.
+   * `rowCount` is the mapped length. Diagnostics still describe the parse before `null` rows are dropped.
+   *
+   * @typeParam T - Output type emitted in {@link PageResult.rows}.
+   * @param rowParser - Converts each parsed row into `T`. `null` drops the row.
+   * @param options - Optional abort signal for the whole walk.
+   * @yields Successive {@link PageDetailedResult} values whose `rows` are typed as `T`.
+   * @throws {AthenaQueryResultPagerConcurrentAccessError} When another operation is already in flight.
+   * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` is already aborted or aborts during a request.
+   */
+  async *iteratePagesWithDetailed<T>(
+    rowParser: RowParser<T>,
+    options?: PagerAbortOptions,
+  ): AsyncGenerator<PageDetailedResult<T>> {
+    const abortSignal = options?.abortSignal;
+
+    this.enter();
+    try {
+      let nextToken: string | undefined;
+
+      do {
+        ensureNotAborted(abortSignal);
+        const page = await this.fetchPageWithDetailedUnlocked(rowParser, nextToken, abortSignal);
+        yield page;
+        nextToken = page.nextToken;
+      } while (hasNextPageToken(nextToken));
+    } finally {
+      this.leave();
+    }
+  }
+
+  /**
    * Flattens pages into individual {@link ParsedRow} values (one row per `next()`).
    *
    * Only one page of rows is held in memory at a time.
@@ -726,6 +884,81 @@ export class AthenaQueryExecutionPager {
         for (const row of page.rows) {
           ensureNotAborted(abortSignal);
           yield row;
+        }
+        nextToken = page.nextToken;
+      } while (hasNextPageToken(nextToken));
+    } finally {
+      this.leave();
+    }
+  }
+
+  /**
+   * Flattens pages into {@link RowDetailedResult} values of {@link ParsedRow} (one row per `next()`).
+   *
+   * Only one page of rows is held in memory at a time.
+   * Pass {@link PagerAbortOptions} to cancel before the next page or the next row.
+   * Each row carries the diagnostics of the page that produced it.
+   *
+   * @param options - Optional abort signal for the whole walk.
+   * @yields Each dictionary-shaped row with that page's diagnostics, in execution order.
+   * @throws {AthenaQueryResultPagerConcurrentAccessError} When another operation is already in flight.
+   * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` is already aborted or aborts during a request.
+   */
+  iterateRowsDetailed(options?: PagerAbortOptions): AsyncGenerator<RowDetailedResult<ParsedRow>>;
+
+  /**
+   * Flattens pages into {@link RowDetailedResult} values of `T` (one row per `next()`).
+   *
+   * Only one page of rows is held in memory at a time.
+   * Checks {@link PagerAbortOptions.abortSignal} before each row so a cancel stops mid-page.
+   * `null` rows from `rowParser` are omitted. Diagnostics still describe the parse before those rows are dropped.
+   *
+   * @typeParam T - Output type produced by `rowParser`.
+   * @param rowParser - Converts each parsed row into `T`. `null` drops the row.
+   * @param options - Optional abort signal for the whole walk.
+   * @yields Each transformed row with that page's diagnostics, in execution order.
+   * @throws {AthenaQueryResultPagerConcurrentAccessError} When another operation is already in flight.
+   * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` is already aborted or aborts during a request.
+   */
+  iterateRowsDetailed<T>(rowParser: RowParser<T>, options?: PagerAbortOptions): AsyncGenerator<RowDetailedResult<T>>;
+
+  /**
+   * Shared implementation for {@link AthenaQueryExecutionPager.iterateRowsDetailed} overloads.
+   *
+   * Holds exclusive access for the entire iteration. Stops before the next row when the caller aborts,
+   * including rows already parsed on the current page.
+   */
+  async *iterateRowsDetailed<T>(
+    rowParserOrOptions?: RowParser<T> | PagerAbortOptions,
+    options?: PagerAbortOptions,
+  ): AsyncGenerator<RowDetailedResult<ParsedRow> | RowDetailedResult<T>> {
+    const { rowParser, abortSignal } = resolveIterateRowsArguments(rowParserOrOptions, options);
+
+    this.enter();
+    try {
+      let nextToken: string | undefined;
+
+      if (!rowParser) {
+        do {
+          ensureNotAborted(abortSignal);
+          const page = await this.fetchPageDetailedUnlocked(nextToken, abortSignal);
+
+          for (const row of page.rows) {
+            ensureNotAborted(abortSignal);
+            yield rowDetailedFromPage(page, row);
+          }
+          nextToken = page.nextToken;
+        } while (hasNextPageToken(nextToken));
+        return;
+      }
+
+      do {
+        ensureNotAborted(abortSignal);
+        const page = await this.fetchPageWithDetailedUnlocked(rowParser, nextToken, abortSignal);
+
+        for (const row of page.rows) {
+          ensureNotAborted(abortSignal);
+          yield rowDetailedFromPage(page, row);
         }
         nextToken = page.nextToken;
       } while (hasNextPageToken(nextToken));
