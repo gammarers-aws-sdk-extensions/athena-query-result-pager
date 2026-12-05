@@ -48,6 +48,12 @@ export interface PageResult<T> {
    * Counted since construction or {@link AthenaQueryExecutionPager.reset}.
    */
   cumulativeRowCount: number;
+  /**
+   * Rows affected by an INSERT, CTAS, or similar statement (`GetQueryResults` `UpdateCount`).
+   * Omitted when Athena does not send `UpdateCount`, which is typical for SELECT.
+   * A returned `0` is kept.
+   */
+  updateCount?: number;
 }
 
 /**
@@ -152,6 +158,31 @@ const ensureNotAborted = (signal: AbortSignal | undefined): void => {
   }
 
   throw new AthenaQueryResultPagerAbortError();
+};
+
+/**
+ * Copies one `GetQueryResults` response onto a page before position counters are applied.
+ *
+ * `updateCount` is included only when Athena sends `UpdateCount`, including `0`.
+ * SELECT responses omit that field, so the property is left off the page.
+ */
+const resultPageFromResponse = <T>(
+  response: GetQueryResultsCommandOutput,
+  rows: T[],
+): Omit<PageResult<T>, 'pageIndex' | 'cumulativeRowCount'> => {
+  const page: Omit<PageResult<T>, 'pageIndex' | 'cumulativeRowCount'> = {
+    rows,
+    nextToken: response.NextToken,
+    rowCount: rows.length,
+  };
+  if (typeof response.UpdateCount !== 'number') {
+    return page;
+  }
+
+  return {
+    ...page,
+    updateCount: response.UpdateCount,
+  };
 };
 
 /**
@@ -411,11 +442,7 @@ export class AthenaQueryExecutionPager {
 
     ensureNotAborted(abortSignal);
 
-    return this.withPagePosition({
-      rows,
-      nextToken: response.NextToken,
-      rowCount: rows.length,
-    });
+    return this.withPagePosition(resultPageFromResponse(response, rows));
   };
 
   /**
@@ -436,9 +463,7 @@ export class AthenaQueryExecutionPager {
     ensureNotAborted(abortSignal);
 
     return this.withPagePosition({
-      rows: parsed.rows,
-      nextToken: response.NextToken,
-      rowCount: parsed.rows.length,
+      ...resultPageFromResponse(response, parsed.rows),
       diagnostics: parsed.diagnostics,
     });
   };
@@ -467,11 +492,7 @@ export class AthenaQueryExecutionPager {
 
     ensureNotAborted(abortSignal);
 
-    return this.withPagePosition({
-      rows,
-      nextToken: response.NextToken,
-      rowCount: rows.length,
-    });
+    return this.withPagePosition(resultPageFromResponse(response, rows));
   };
 
   /**
