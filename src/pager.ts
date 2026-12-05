@@ -1,9 +1,13 @@
 import {
   AthenaClient,
+  GetQueryExecutionCommand,
   GetQueryResultsCommand,
+  QueryExecutionState,
   QueryResultType,
+  type GetQueryExecutionCommandOutput,
   type GetQueryResultsCommandInput,
   type GetQueryResultsCommandOutput,
+  type QueryExecution,
 } from '@aws-sdk/client-athena';
 import {
   AthenaQueryResultParser,
@@ -13,14 +17,17 @@ import {
   type ParsedRow,
   type RowParser,
 } from 'athena-query-result-parser';
-import { DEFAULT_MAX_RESULTS, MAX_MAX_RESULTS, MIN_MAX_RESULTS } from './core/consts';
+import { DEFAULT_MAX_RESULTS, DEFAULT_WAIT_INTERVAL_MS, MAX_MAX_RESULTS, MIN_MAX_RESULTS, MIN_WAIT_INTERVAL_MS } from './core/consts';
 import {
   AthenaQueryResultPagerAbortError,
   AthenaQueryResultPagerConcurrentAccessError,
   AthenaQueryResultPagerEmptyQueryExecutionIdError,
   AthenaQueryResultPagerInvalidMaxResultsError,
+  AthenaQueryResultPagerInvalidWaitIntervalError,
+  AthenaQueryResultPagerQueryCancelledError,
+  AthenaQueryResultPagerQueryFailedError,
 } from './core/errors';
-import { hasNextPageToken, isAbortRequested, isBlankQueryExecutionId, normalizeQueryExecutionId } from './core/pager-predicates';
+import { hasNextPageToken, isAbortRequested, isBlankQueryExecutionId, isInProgressQueryExecutionState, normalizeQueryExecutionId } from './core/pager-predicates';
 
 /** Default `QueryResultType` forwarded to Athena `GetQueryResults`. */
 const DEFAULT_QUERY_RESULT_TYPE = QueryResultType.DATA_ROWS;
@@ -142,6 +149,18 @@ export interface FetchPageOptions extends PagerAbortOptions {
   readonly nextToken?: string;
 }
 
+/**
+ * Options for {@link AthenaQueryResultPager.waitUntilSucceeded}.
+ */
+export interface WaitUntilSucceededOptions extends PagerAbortOptions {
+  /**
+   * Delay between `GetQueryExecution` calls, in milliseconds.
+   * A finite number greater than or equal to 0.
+   * @defaultValue 1000
+   */
+  readonly intervalMs?: number;
+}
+
 type NormalizedPagerOptions = Required<Pick<PagerOptions, 'maxResults' | 'queryResultType'>>;
 
 const resolveFetchPageArguments = (
@@ -184,6 +203,41 @@ const ensureNotAborted = (signal: AbortSignal | undefined): void => {
   }
 
   throw new AthenaQueryResultPagerAbortError();
+};
+
+/**
+ * Waits between `GetQueryExecution` calls.
+ *
+ * A zero interval returns immediately so a caller can retry without sleeping.
+ * An abort during the wait rejects and does not start the next request.
+ */
+const waitForInterval = (intervalMs: number, abortSignal: AbortSignal | undefined): Promise<void> => {
+  ensureNotAborted(abortSignal);
+  if (intervalMs === MIN_WAIT_INTERVAL_MS) {
+    return Promise.resolve();
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (settle: () => void): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      abortSignal?.removeEventListener('abort', onAbort);
+      settle();
+    };
+    const onAbort = (): void => {
+      finish(() => {
+        reject(new AthenaQueryResultPagerAbortError());
+      });
+    };
+    const timer = setTimeout(() => {
+      finish(resolve);
+    }, intervalMs);
+    abortSignal?.addEventListener('abort', onAbort, { once: true });
+  });
 };
 
 /**
@@ -258,8 +312,8 @@ const rowDetailedFromPage = <T>(page: PageDetailedResult<T>, row: T): RowDetaile
  * Holds shared `AthenaClient` and {@link PagerOptions} only. Call {@link AthenaQueryResultPager.forExecution}
  * to obtain an {@link AthenaQueryExecutionPager} with its own parser state.
  *
- * Does not wait for query completion or add Athena-specific retry: callers should wait until the execution
- * succeeds (for example via `GetQueryExecution`) and configure SDK / application-level retry for throttling.
+ * Does not start queries or add Athena-specific retry. Call {@link AthenaQueryResultPager.waitUntilSucceeded}
+ * or wait yourself until the execution succeeds, and configure SDK / application-level retry for throttling.
  *
  * @see {@link https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/client/athena/command/GetQueryResultsCommand/ | GetQueryResultsCommand (AWS SDK)}
  */
@@ -275,7 +329,7 @@ export class AthenaQueryResultPager {
   static readonly hasNextPage = <T>(pageResult: PageResult<T>): boolean =>
     hasNextPageToken(pageResult.nextToken);
 
-  /** SDK v3 client used for every `GetQueryResults` call. */
+  /** SDK v3 client used for `GetQueryResults` and `GetQueryExecution`. */
   private readonly client: AthenaClient;
   /** Normalized pager settings (every field set after merging defaults). */
   private readonly options: NormalizedPagerOptions;
@@ -285,7 +339,7 @@ export class AthenaQueryResultPager {
   /**
    * Creates a pager bound to `client` with optional per-request defaults.
    *
-   * @param client - SDK v3 `AthenaClient` used to call `GetQueryResults`.
+   * @param client - SDK v3 `AthenaClient` used to call `GetQueryResults` and `GetQueryExecution`.
    * @param options - Optional `MaxResults`, `QueryResultType`, and `ParseResultSetOptions`; defaults apply when omitted.
    * @throws {AthenaQueryResultPagerInvalidMaxResultsError} When `maxResults` is not an integer in `1..1000` inclusive.
    */
@@ -327,6 +381,104 @@ export class AthenaQueryResultPager {
       this.options,
       this.parseResultSetOptions,
       queryExecutionId,
+    );
+  };
+
+  /**
+   * Reads one `GetQueryExecution` response (caller already validated the id).
+   *
+   * @param queryExecutionId - Trimmed Athena query execution identifier.
+   * @param abortSignal - Cancels this request when aborted.
+   * @returns The execution payload from this response.
+   * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` is already aborted or aborts during `send`.
+   * @throws {AthenaQueryResultPagerQueryFailedError} When Athena omits `QueryExecution`.
+   */
+  private readonly sendGetQueryExecution = async (
+    queryExecutionId: string,
+    abortSignal?: AbortSignal,
+  ): Promise<QueryExecution> => {
+    ensureNotAborted(abortSignal);
+
+    const command = new GetQueryExecutionCommand({ QueryExecutionId: queryExecutionId });
+    const sendCommand = (): Promise<GetQueryExecutionCommandOutput> => {
+      if (abortSignal === undefined) {
+        return this.client.send(command);
+      }
+
+      return this.client.send(command, { abortSignal });
+    };
+
+    let response: GetQueryExecutionCommandOutput;
+    try {
+      response = await sendCommand();
+    } catch (error) {
+      if (!isAbortRequested(abortSignal)) {
+        throw error;
+      }
+
+      throw new AthenaQueryResultPagerAbortError(error);
+    }
+
+    ensureNotAborted(abortSignal);
+    if (response.QueryExecution === undefined) {
+      throw new AthenaQueryResultPagerQueryFailedError(queryExecutionId, undefined, undefined);
+    }
+
+    return response.QueryExecution;
+  };
+
+  /**
+   * Calls `GetQueryExecution` until the execution state is `SUCCEEDED`.
+   *
+   * Does not start the query. `QUEUED` and `RUNNING` wait and try again.
+   * Leading and trailing whitespace is removed from `queryExecutionId` before it is sent.
+   *
+   * @param queryExecutionId - Athena query execution identifier.
+   * @param options - Optional abort signal and delay between calls.
+   * @returns The succeeded {@link QueryExecution}.
+   * @throws {AthenaQueryResultPagerEmptyQueryExecutionIdError} When `queryExecutionId` is empty or whitespace only.
+   * @throws {AthenaQueryResultPagerInvalidWaitIntervalError} When `intervalMs` is not a finite number greater than or equal to 0.
+   * @throws {AthenaQueryResultPagerQueryFailedError} When the state is `FAILED`, missing, or not a known in-progress state.
+   * @throws {AthenaQueryResultPagerQueryCancelledError} When the state is `CANCELLED`.
+   * @throws {AthenaQueryResultPagerAbortError} When `abortSignal` aborts before a call, during a call, or while waiting.
+   */
+  readonly waitUntilSucceeded = async (
+    queryExecutionId: string,
+    options?: WaitUntilSucceededOptions,
+  ): Promise<QueryExecution> => {
+    if (isBlankQueryExecutionId(queryExecutionId)) {
+      throw new AthenaQueryResultPagerEmptyQueryExecutionIdError();
+    }
+
+    const intervalMs = options?.intervalMs ?? DEFAULT_WAIT_INTERVAL_MS;
+    if (!Number.isFinite(intervalMs) || intervalMs < MIN_WAIT_INTERVAL_MS) {
+      throw new AthenaQueryResultPagerInvalidWaitIntervalError(intervalMs);
+    }
+
+    const normalizedQueryExecutionId = normalizeQueryExecutionId(queryExecutionId);
+    const abortSignal = options?.abortSignal;
+    let execution = await this.sendGetQueryExecution(normalizedQueryExecutionId, abortSignal);
+
+    while (isInProgressQueryExecutionState(execution.Status?.State)) {
+      await waitForInterval(intervalMs, abortSignal);
+      execution = await this.sendGetQueryExecution(normalizedQueryExecutionId, abortSignal);
+    }
+
+    const state = execution.Status?.State;
+    if (state === QueryExecutionState.SUCCEEDED) {
+      return execution;
+    }
+    if (state === QueryExecutionState.CANCELLED) {
+      throw new AthenaQueryResultPagerQueryCancelledError(
+        normalizedQueryExecutionId,
+        execution.Status?.StateChangeReason,
+      );
+    }
+
+    throw new AthenaQueryResultPagerQueryFailedError(
+      normalizedQueryExecutionId,
+      state,
+      execution.Status?.StateChangeReason,
     );
   };
 }

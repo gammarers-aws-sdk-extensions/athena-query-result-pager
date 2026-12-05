@@ -17,7 +17,8 @@ Paginate [AWS Athena](https://docs.aws.amazon.com/athena/latest/ug/v3-sdk.html) 
 - Stops a long page walk when the caller aborts an **`AbortSignal`**: the in-flight **`GetQueryResults`** is cancelled and no further page is requested. Cancellation throws **`AthenaQueryResultPagerAbortError`**.
 - Reports **`pageIndex`** (zero-based) and **`cumulativeRowCount`** on each page for that execution handle, in the order of successful fetches since creation or **`reset()`**.
 - Copies optional **`updateCount`** from `GetQueryResults` `UpdateCount` onto each page for INSERT, CTAS, and similar statements. SELECT pages omit the property. A returned **`0`** is kept.
-- Fail-fast typed errors for invalid **`maxResults`** and empty **`queryExecutionId`**.
+- Optional **`waitUntilSucceeded(queryExecutionId, options?)`** calls **`GetQueryExecution`** until the state is **`SUCCEEDED`** and returns that **`QueryExecution`**. It does not start the query. **`FAILED`**, a missing state, or an unexpected state throws **`AthenaQueryResultPagerQueryFailedError`**. **`CANCELLED`** throws **`AthenaQueryResultPagerQueryCancelledError`**.
+- Fail-fast typed errors for invalid **`maxResults`**, invalid **`intervalMs`**, and empty **`queryExecutionId`**.
 - Re-exports **`QueryResultType`**, parser types, parser errors, and parser utilities from the package entry point.
 - Compared with the SDK’s [`paginateGetQueryResults`](https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/Package/-aws-sdk-client-athena/Function/paginateGetQueryResults/): this package returns parsed rows (and optional typed mapping) instead of raw SDK page objects.
 
@@ -25,8 +26,8 @@ Paginate [AWS Athena](https://docs.aws.amazon.com/athena/latest/ug/v3-sdk.html) 
 
 1. Construct **`AthenaQueryResultPager`** with an **`AthenaClient`** and optional **`PagerOptions`**.
 2. Call **`forExecution(queryExecutionId)`** to get an **`AthenaQueryExecutionPager`** with its own parser state.
-3. Use **`fetchPage`** / **`fetchPageWith`** / **`fetchPageDetailed`** / **`fetchPageWithDetailed`** or the **`iteratePages*`** / **`iterateRows`** / **`iterateRowsDetailed`** generators on that handle; pass **`nextToken`** from the previous page when paging manually. Pass **`abortSignal`** on those calls when the walk should be cancellable.
-4. The library does not start queries or wait for completion — wait until the execution succeeds before paging.
+3. The library does not start queries. Before paging, call **`waitUntilSucceeded`**, or wait yourself until the execution succeeds.
+4. Use **`fetchPage`** / **`fetchPageWith`** / **`fetchPageDetailed`** / **`fetchPageWithDetailed`** or the **`iteratePages*`** / **`iterateRows`** / **`iterateRowsDetailed`** generators on that handle; pass **`nextToken`** from the previous page when paging manually. Pass **`abortSignal`** on those calls when the walk should be cancellable.
 
 ## Installation
 
@@ -70,6 +71,17 @@ const pager = new AthenaQueryResultPager(client, {
 
 const execution = pager.forExecution('query-execution-id');
 ```
+
+### Wait until the query succeeds
+
+```ts
+const queryExecution = await pager.waitUntilSucceeded('query-execution-id');
+console.log(queryExecution.Status?.State);
+
+const execution = pager.forExecution('query-execution-id');
+```
+
+`waitUntilSucceeded` does not start the query. Omit it when you already know the execution succeeded. `intervalMs` defaults to `1000`. Pass `abortSignal` to stop waiting. A blank `queryExecutionId` throws **`AthenaQueryResultPagerEmptyQueryExecutionIdError`**.
 
 ### Fetch pages
 
@@ -205,10 +217,10 @@ await pending;
 
 ### Caller responsibilities
 
-- **Query not finished yet** — Wait until **`GetQueryExecution`** reports a terminal state such as **`SUCCEEDED`** before paging.
+- **Query not finished yet** — Call **`waitUntilSucceeded`**, or wait yourself until **`GetQueryExecution`** reports **`SUCCEEDED`**, before paging. The helper does not start the query.
 - **Throttling and transient API errors** — Configure retry on **`AthenaClient`** or at the call site; this package does not add Athena-specific backoff.
 - **Cancelling a long walk** — Pass **`abortSignal`**. This package does not impose a wall-clock timeout. Throttling retries stay on **`AthenaClient`**.
-- **Failed / cancelled queries** — Check execution state before or when catching failures; the pager assumes a completed execution that can return result pages.
+- **Failed / cancelled queries** — **`waitUntilSucceeded`** throws **`AthenaQueryResultPagerQueryFailedError`** or **`AthenaQueryResultPagerQueryCancelledError`**. A page fetch still assumes an execution that can return result pages.
 
 AWS SDK errors and parser errors from **`athena-query-result-parser`** propagate unchanged. Aborting **`abortSignal`** reports **`AthenaQueryResultPagerAbortError`**. When a request was already in flight, **`cause`** is the SDK error.
 
@@ -230,6 +242,15 @@ AWS SDK errors and parser errors from **`athena-query-result-parser`** propagate
 | --- | --- | --- | --- |
 | `abortSignal` | `AbortSignal` | omitted | Cancels the in-flight `GetQueryResults` and stops later pages or rows. Throws **`AthenaQueryResultPagerAbortError`**. |
 | `nextToken` | `string` | omitted | **`FetchPageOptions`** only. Continuation token from the previous page. |
+
+### Wait options
+
+**`waitUntilSucceeded(queryExecutionId, options?)`** takes **`WaitUntilSucceededOptions`**. The id is a positional argument. Leading and trailing whitespace is removed. An empty or whitespace-only id throws **`AthenaQueryResultPagerEmptyQueryExecutionIdError`**.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `intervalMs` | `number` | `1000` | Delay between `GetQueryExecution` calls. A finite number greater than or equal to **`0`**. Invalid values throw **`AthenaQueryResultPagerInvalidWaitIntervalError`**. |
+| `abortSignal` | `AbortSignal` | omitted | Stops the wait, including the in-flight `GetQueryExecution`. Throws **`AthenaQueryResultPagerAbortError`**. |
 
 ## Requirements
 

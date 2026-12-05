@@ -1,3 +1,5 @@
+import { QueryExecutionState } from '@aws-sdk/client-athena';
+
 /**
  * Reports whether a `GetQueryResults` continuation token indicates another page.
  *
@@ -40,3 +42,14 @@ export const normalizeQueryExecutionId = (queryExecutionId: string): string =>
  */
 export const isBlankQueryExecutionId = (queryExecutionId: string): boolean =>
   normalizeQueryExecutionId(queryExecutionId) === '';
+
+/**
+ * Reports whether an Athena query execution state still needs another `GetQueryExecution` call.
+ *
+ * `QUEUED` and `RUNNING` continue. A missing or terminal state does not.
+ *
+ * @param state - `QueryExecution.Status.State`, or `undefined` when Athena omitted it.
+ * @returns `true` when the helper should wait and read the execution again.
+ */
+export const isInProgressQueryExecutionState = (state: string | undefined): boolean =>
+  state === QueryExecutionState.QUEUED || state === QueryExecutionState.RUNNING;

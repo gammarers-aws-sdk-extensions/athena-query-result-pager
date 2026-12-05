@@ -1,7 +1,9 @@
+import { QueryExecutionState } from '@aws-sdk/client-athena';
 import {
   hasNextPageToken,
   isAbortRequested,
   isBlankQueryExecutionId,
+  isInProgressQueryExecutionState,
   normalizeQueryExecutionId,
 } from '../src/core/pager-predicates';
 
@@ -51,5 +53,19 @@ describe('isBlankQueryExecutionId', () => {
     [' exec-1 ', false],
   ] as const)('isBlankQueryExecutionId(%p) → %p', (queryExecutionId, expected) => {
     expect(isBlankQueryExecutionId(queryExecutionId)).toBe(expected);
+  });
+});
+
+describe('isInProgressQueryExecutionState', () => {
+  it.each([
+    [QueryExecutionState.QUEUED, true],
+    [QueryExecutionState.RUNNING, true],
+    [QueryExecutionState.SUCCEEDED, false],
+    [QueryExecutionState.FAILED, false],
+    [QueryExecutionState.CANCELLED, false],
+    [undefined, false],
+    ['UNKNOWN', false],
+  ] as const)('isInProgressQueryExecutionState(%p) → %p', (state, expected) => {
+    expect(isInProgressQueryExecutionState(state)).toBe(expected);
   });
 });

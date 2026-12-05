@@ -7,6 +7,7 @@ export {
   type PagerAbortOptions,
   type PagerOptions,
   type RowDetailedResult,
+  type WaitUntilSucceededOptions,
 } from './pager';
 
 export {
@@ -15,6 +16,9 @@ export {
   AthenaQueryResultPagerEmptyQueryExecutionIdError,
   AthenaQueryResultPagerError,
   AthenaQueryResultPagerInvalidMaxResultsError,
+  AthenaQueryResultPagerInvalidWaitIntervalError,
+  AthenaQueryResultPagerQueryCancelledError,
+  AthenaQueryResultPagerQueryFailedError,
 } from './core/errors';
 
 /** Re-exports {@link QueryResultType} from `@aws-sdk/client-athena`. */
