@@ -28,13 +28,13 @@ const describeQueryNotSucceeded = (
 };
 
 /**
- * Base error thrown by {@link AthenaQueryResultPager} validation.
+ * Base error thrown by {@link ../pager.AthenaQueryResultPager} validation.
  *
  * Catch this type to handle every pager-initiated failure, or catch a subclass for a
  * specific case. {@link code} is a stable machine-readable identifier.
  *
- * Errors propagated from {@link AthenaQueryResultParser} are **not** wrapped; they
- * remain {@link AthenaQueryResultParserError} (or subclasses) when thrown by the parser.
+ * Errors propagated from {@link athena-query-result-parser.AthenaQueryResultParser} are **not** wrapped; they
+ * remain {@link athena-query-result-parser.AthenaQueryResultParserError} (or subclasses) when thrown by the parser.
  */
 export abstract class AthenaQueryResultPagerError extends Error {
   override readonly name: string = 'AthenaQueryResultPagerError';
@@ -51,7 +51,7 @@ export abstract class AthenaQueryResultPagerError extends Error {
 }
 
 /**
- * Thrown when paging or {@link AthenaQueryResultPager.waitUntilSucceeded} is cancelled
+ * Thrown when paging or {@link ../pager.AthenaQueryResultPager.waitUntilSucceeded} is cancelled
  * through an {@link AbortSignal}.
  *
  * {@link Error.cause} is the SDK rejection when abortion interrupts a request already in flight.
@@ -77,7 +77,7 @@ export class AthenaQueryResultPagerAbortError extends AthenaQueryResultPagerErro
 
 /**
  * Thrown when `queryExecutionId` is empty or whitespace only
- * (for example on {@link AthenaQueryResultPager.forExecution} or {@link AthenaQueryResultPager.waitUntilSucceeded}).
+ * (for example on {@link ../pager.AthenaQueryResultPager.forExecution} or {@link ../pager.AthenaQueryResultPager.waitUntilSucceeded}).
  * A non-blank id is stored with leading and trailing whitespace removed.
  */
 export class AthenaQueryResultPagerEmptyQueryExecutionIdError extends AthenaQueryResultPagerError {

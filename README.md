@@ -57,12 +57,10 @@ Runtime dependencies: `@aws-sdk/client-athena`, `athena-query-result-parser` **`
 
 ```ts
 import { AthenaClient } from '@aws-sdk/client-athena';
-import { AthenaQueryResultPager, QueryResultType } from 'athena-query-result-pager';
+import { AthenaQueryResultPager } from 'athena-query-result-pager';
 
-const client = new AthenaClient({ region: 'us-east-1' });
+const client = new AthenaClient();
 const pager = new AthenaQueryResultPager(client, {
-  maxResults: 1000,
-  queryResultType: QueryResultType.DATA_ROWS,
   parseResultSetOptions: {
     columnCountMismatchBehavior: 'throw',
     headerRowDetectionStrategy: 'safe',
@@ -81,7 +79,7 @@ console.log(queryExecution.Status?.State);
 const execution = pager.forExecution('query-execution-id');
 ```
 
-`waitUntilSucceeded` does not start the query. Omit it when you already know the execution succeeded. `intervalMs` defaults to `1000`. Pass `abortSignal` to stop waiting. A blank `queryExecutionId` throws **`AthenaQueryResultPagerEmptyQueryExecutionIdError`**.
+`waitUntilSucceeded` does not start the query. Omit it when you already know the execution succeeded. Pass `abortSignal` to stop waiting. A blank `queryExecutionId` throws **`AthenaQueryResultPagerEmptyQueryExecutionIdError`**.
 
 ### Fetch pages
 
