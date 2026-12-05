@@ -11,7 +11,7 @@ const project = new ProjenTypeScriptProject({
     'athena-query-result-parser@^0.9.0',
   ],
   devDeps: [
-    '@gammarers/projen-projects@^0.6.3',
+    '@gammarers/projen-projects@^0.8.3',
   ],
   releaseToNpm: true,
   npmTrustedPublishing: true,
